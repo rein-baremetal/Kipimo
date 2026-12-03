@@ -1,0 +1,129 @@
+name: Release (Play Store bundle)
+
+# Run it by hand: Actions > Release (Play Store bundle) > Run workflow, type the version (e.g. 1.0.0).
+# Artifacts of a successful run:
+#   Kipimo-release   Kipimo-<version>.aab (for Google Play) + Kipimo-<version>.apk (for your phone)
+#   upload-keystore  upload-keystore.jks, KEYSTORE_BASE64.txt, SECRETS.txt   (first run only, see below)
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Version name, e.g. 1.0.0 (next month 1.0.1)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release (Play Store bundle)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Part B of the guide. If the four secrets exist they are used, so every release is signed with the SAME key.
+      # If none exist (first run) a new upload keystore is created and published as the "upload-keystore" artifact.
+      - name: Prepare upload keystore
+        id: ks
+        env:
+          S_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          S_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          S_ALIAS: ${{ secrets.KEY_ALIAS }}
+          S_KEYPASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/upload-keystore.jks"
+          if [ -n "$S_B64" ]; then
+            if [ -z "$S_PASS" ] || [ -z "$S_ALIAS" ] || [ -z "$S_KEYPASS" ]; then
+              echo "::error::KEYSTORE_BASE64 is set but KEYSTORE_PASSWORD, KEY_ALIAS or KEY_PASSWORD is missing. Add all four secrets."; exit 1
+            fi
+            echo "$S_B64" | base64 -d > "$KS"
+            PASS="$S_PASS"; ALIAS="$S_ALIAS"; KEYPASS="$S_KEYPASS"
+            echo "generated=false" >> "$GITHUB_OUTPUT"
+          else
+            if [ -n "$S_PASS$S_ALIAS$S_KEYPASS" ]; then
+              echo "::error::Some keystore secrets exist but KEYSTORE_BASE64 is missing. Add it, or delete the others to create a first-time key."; exit 1
+            fi
+            PASS="$(openssl rand -hex 16)"; ALIAS="upload"; KEYPASS="$PASS"
+            keytool -genkeypair -storetype PKCS12 -keystore "$KS" -alias "$ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10950 -storepass "$PASS" -keypass "$KEYPASS" \
+              -dname "CN=Kipimo, OU=Mobile, O=Kipimo, L=Nairobi, C=KE"
+            mkdir -p keystore-out
+            cp "$KS" keystore-out/upload-keystore.jks
+            base64 -w0 "$KS" > keystore-out/KEYSTORE_BASE64.txt
+            {
+              echo "Add these 4 repository secrets (Settings > Secrets and variables > Actions > New repository secret):"
+              echo
+              echo "KEYSTORE_PASSWORD = $PASS"
+              echo "KEY_PASSWORD      = $KEYPASS"
+              echo "KEY_ALIAS         = $ALIAS"
+              echo "KEYSTORE_BASE64   = the single long line inside KEYSTORE_BASE64.txt"
+              echo
+              echo "Keep upload-keystore.jks and this file in two safe places. Never regenerate the keystore."
+            } > keystore-out/SECRETS.txt
+            echo "generated=true" >> "$GITHUB_OUTPUT"
+          fi
+          test -s "$KS"
+          echo "::add-mask::$PASS"
+          {
+            echo "KIPIMO_KEYSTORE=$KS"
+            echo "KIPIMO_KEYSTORE_PASSWORD=$PASS"
+            echo "KIPIMO_KEY_ALIAS=$ALIAS"
+            echo "KIPIMO_KEY_PASSWORD=$KEYPASS"
+          } >> "$GITHUB_ENV"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;35.0.0 build-tools;36.0.0'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      # The version code is the run number, so Google Play always sees a higher number than last time.
+      - name: Build signed bundle (.aab) and APK
+        working-directory: android
+        run: >
+          gradle --no-daemon --stacktrace :app:bundleRelease :app:assembleRelease
+          -PkipimoApi="${{ vars.KIPIMO_API || 'https://api.kipimo.example' }}"
+          -PkipimoConfigPubkey="${{ vars.KIPIMO_CONFIG_PUBKEY }}"
+          -PkipimoVersionName="${{ inputs.version_name }}"
+          -PkipimoVersionCode="${{ github.run_number }}"
+
+      - name: Check the APK is signed
+        working-directory: android
+        run: |
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/*.apk
+
+      - name: Collect release files
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/bundle/release/*.aab "dist/Kipimo-${{ inputs.version_name }}.aab"
+          cp android/app/build/outputs/apk/release/*.apk   "dist/Kipimo-${{ inputs.version_name }}.apk"
+
+      - name: Artifact Kipimo-release (.aab and .apk)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kipimo-release
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Artifact upload-keystore (first run only)
+        if: steps.ks.outputs.generated == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: upload-keystore
+          path: keystore-out/*
+          if-no-files-found: error
+
+      - name: Remove keystore from the runner
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/upload-keystore.jks" keystore-out
