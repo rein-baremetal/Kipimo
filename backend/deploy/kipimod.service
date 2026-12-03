@@ -1,0 +1,27 @@
+[Unit]
+Description=Kipimo sync, study and analysis server
+After=network.target
+
+[Service]
+User=kipimo
+Group=kipimo
+ExecStart=/usr/local/bin/kipimod --host 127.0.0.1 --port 8080 --data /var/lib/kipimo --workers 8 --trust-proxy
+EnvironmentFile=-/etc/kipimo/env
+Restart=on-failure
+RestartSec=2
+StateDirectory=kipimo
+StateDirectoryMode=0700
+# hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+MemoryDenyWriteExecute=yes
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

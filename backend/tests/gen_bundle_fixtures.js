@@ -1,0 +1,25 @@
+// Generates signed-bundle test fixtures with the real signing tool. Output: tests/bundles/*.json and manifest.json
+const crypto = require('crypto'), fs = require('fs'), path = require('path');
+const T = require('../../tools/kipimo_sign.js');
+const dir = path.join(__dirname, 'bundles');
+const key = () => { const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }); const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }); return { pem, pub: T.pubHex(pem) }; };
+const K1 = key(), K2 = key(), BAD = key();
+const log = []; T.logAdd(log, { item: 'cycle.luteal', old: 14, new: 13, status_old: 'published', status_new: 'published', proposed_by: 'Dr A', approved_by: 'Dr B (clinic lead)', date: '2026-11-01', reason: 'local data', config_version: 2 });
+const base = (v, extra = {}) => Object.assign({ config_version: v, issued_at: 20000 + v, issuer: 'clinic-test', approvers: ['Dr B'], items: { 'cycle.luteal': { value: 13, status: 'published', source: 'clinic note' } } }, extra);
+const out = {}; const w = (name, b) => { fs.writeFileSync(path.join(dir, name + '.json'), JSON.stringify(b)); out[name] = name + '.json'; };
+w('v1_valid', T.sign(base(1, { items: { 'cycle.luteal': { value: 13, status: 'published', source: 'clinic note' }, 'pd.plane_offset': { value: 9, status: 'clinic-approved', source: 'study 7' }, 'pd.fit_a': { value: 1.012, status: 'clinic-approved', source: 'study 7 n=300' } } }), K1.pem));
+w('v2_valid_log', T.sign(base(2), K1.pem, log));
+const v1 = JSON.parse(fs.readFileSync(path.join(dir, 'v1_valid.json'), 'utf8')); v1.payload = v1.payload.replace('"value":9', '"value":8'); w('v1_tampered', v1);
+w('v3_wrong_key', T.sign(base(3), BAD.pem));
+w('v4_expired', T.sign(base(4, { expires_at: 100 }), K1.pem));
+w('v1_unsigned_privileged', (() => { const b = T.sign(base(1, { items: { 'pd.fit_a': { value: 1.2, status: 'fitted-by-study', source: 'x' }, 'pd.plane_offset': { value: 8, status: 'clinic-approved', source: 'x' }, 'cycle.luteal': { value: 13, status: 'published', source: 'y' } }, tools: { pd: { enabled: false } } }), BAD.pem); return b; })());
+w('v5_rotate', T.sign(base(5, { new_public_key: K2.pub }), K1.pem));
+w('v6_signed_by_new_key', T.sign(base(6, { items: { 'cycle.luteal': { value: 15, status: 'published', source: 'n' } } }), K2.pem));
+w('v7_signed_by_old_key_after_rotation', T.sign(base(7), K1.pem));
+w('v8_killswitch', T.sign(base(8, { tools: { pd: { enabled: false, message_en: 'Update pending.', message_sw: 'Sasisho linakuja.', reason_code: 'KS1' }, emergency: { enabled: false }, danger_signs: { enabled: false }, cycle: { enabled: true } } }), K1.pem));
+w('v9_minapp', T.sign(base(9, { tools: { fit: { enabled: true, min_app_version: '2.0.0' } } }), K1.pem));
+w('bad_range', T.sign(base(10, { items: { 'cycle.luteal': { value: 99, status: 'published', source: 'n' } } }), K1.pem));
+w('bad_status', T.sign(base(11, { items: { 'cycle.luteal': { value: 13, status: 'validated', source: 'n' } } }), K1.pem));
+const tl = JSON.parse(fs.readFileSync(path.join(dir, 'v2_valid_log.json'), 'utf8')); const pl = JSON.parse(tl.payload); pl.changelog[0].new = '12'; const forged = T.sign(pl, K1.pem); out.v2_forged_log = 'v2_forged_log.json'; fs.writeFileSync(path.join(dir, 'v2_forged_log.json'), JSON.stringify(forged));
+fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ k1: K1.pub, k2: K2.pub, bad: BAD.pub, files: out, log }));
+console.log('fixtures:', Object.keys(out).length);

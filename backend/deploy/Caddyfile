@@ -1,0 +1,9 @@
+# TLS terminates here. Caddy gets and renews certificates automatically.
+api.example.org {
+	encode gzip
+	request_body { max_size 2MB }
+	reverse_proxy 127.0.0.1:8080
+	# metrics are for your monitoring only
+	@internal path /metrics
+	respond @internal 404
+}
